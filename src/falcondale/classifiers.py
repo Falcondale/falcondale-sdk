@@ -17,7 +17,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import numpy as np
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -27,17 +29,16 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.model_selection import StratifiedKFold
 from sklearn.svm import SVC
 
 from ._optional import optional_dependencies
 from .data import Dataset
 from .exceptions import TooManyQubitsNeeded
+from .limits import MAX_QSM_FEATURES, MAX_QSVC_QUBITS
 
 if TYPE_CHECKING:
     from .helpers.qnn import QNNClassifier
-
-# Statevector kernels keep 2^n amplitudes per sample in memory
-MAX_QSVC_QUBITS = 16
 
 
 def _with_probabilities(svc: SVC) -> CalibratedClassifierCV:
@@ -48,6 +49,15 @@ def _with_probabilities(svc: SVC) -> CalibratedClassifierCV:
 def build_svc(num_features: int, **kwargs: Any) -> CalibratedClassifierCV:
     """Classical SVC with an RBF kernel."""
     return _with_probabilities(SVC(**kwargs))
+
+
+def _fit_svc_for_data(X: np.ndarray, y: np.ndarray):
+    """Calibrate with as many folds as the smallest class can support."""
+    counts = np.unique(y, return_counts=True)[1]
+    folds = min(5, int(min(counts)))
+    if folds < 2:
+        return SVC(probability=True).fit(X, y)
+    return CalibratedClassifierCV(SVC(), cv=folds, ensemble=False).fit(X, y)
 
 
 def build_qsvc(
@@ -94,6 +104,109 @@ def build_qnn(num_features: int, **kwargs: Any) -> QNNClassifier:
     return QNNClassifier(**kwargs)
 
 
+def build_qsm(num_features: int, **kwargs: Any):
+    """Quantum Spectral Model classifier with input-conditioned Hamiltonian encoding."""
+    if not 2 <= num_features <= MAX_QSM_FEATURES:
+        raise ValueError(f"QSM supports between 2 and {MAX_QSM_FEATURES} features")
+    from .helpers.qsm import QSMClassifier
+
+    return QSMClassifier(**kwargs)
+
+
+class QuantumEnsembleClassifier(ClassifierMixin, BaseEstimator):
+    """Route samples to a QSM specialist when a learned router predicts a gain.
+
+    A cross-fitted router is trained on per-sample log-loss improvements of QSM
+    over a calibrated SVC. Final experts are then fitted on all available data.
+    This keeps router targets out-of-fold and prevents training-label leakage.
+    """
+
+    def __init__(self, folds: int = 3, min_gain: float = 0.0, qsm_options: dict | None = None):
+        self.folds = folds
+        self.min_gain = min_gain
+        self.qsm_options = qsm_options
+
+    def fit(self, X, y):
+        features = np.asarray(X, dtype=float)
+        labels = np.asarray(y)
+        if self.folds < 2:
+            raise ValueError("folds must be at least 2")
+        self.classes_ = np.unique(labels)
+        class_counts = np.unique(labels, return_counts=True)[1]
+        n_splits = min(self.folds, int(min(class_counts)) // 2)
+        self.n_features_in_ = features.shape[1]
+        if n_splits < 2:
+            self.classical_ = _fit_svc_for_data(features, labels)
+            self.quantum_ = None
+            self.router_ = None
+            return self
+
+        oof_gain = np.zeros(len(labels), dtype=float)
+        splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
+        qsm_options = dict(self.qsm_options or {})
+        base_seed = qsm_options.pop("random_state", 0)
+        base_seed = 0 if base_seed is None else base_seed
+        for fold, (train, valid) in enumerate(splitter.split(features, labels)):
+            classical = _fit_svc_for_data(features[train], labels[train])
+            quantum = build_qsm(features.shape[1], random_state=base_seed + fold, **qsm_options).fit(
+                features[train], labels[train]
+            )
+            p_classical = _aligned_proba(classical, features[valid], self.classes_)
+            p_quantum = _aligned_proba(quantum, features[valid], self.classes_)
+            y_index = np.searchsorted(self.classes_, labels[valid])
+            row_index = np.arange(len(valid))
+            classical_loss = -np.log(np.clip(p_classical[row_index, y_index], 1e-12, 1.0))
+            quantum_loss = -np.log(np.clip(p_quantum[row_index, y_index], 1e-12, 1.0))
+            oof_gain[valid] = classical_loss - quantum_loss
+
+        if float(np.max(oof_gain)) <= self.min_gain:
+            self.classical_ = _fit_svc_for_data(features, labels)
+            self.quantum_ = None
+            self.router_ = None
+            return self
+
+        leaf_size = max(2, min(20, len(labels) // 10))
+        self.router_ = HistGradientBoostingRegressor(
+            max_iter=100, l2_regularization=1.0, min_samples_leaf=leaf_size, random_state=0
+        ).fit(features, oof_gain)
+        self.classical_ = _fit_svc_for_data(features, labels)
+        self.quantum_ = build_qsm(features.shape[1], random_state=base_seed + n_splits, **qsm_options).fit(
+            features, labels
+        )
+        return self
+
+    def _route(self, X):
+        if self.router_ is None or self.quantum_ is None:
+            return np.zeros(len(X), dtype=bool)
+        return self.router_.predict(X) > self.min_gain
+
+    def predict_proba(self, X):
+        features = np.asarray(X, dtype=float)
+        classical = _aligned_proba(self.classical_, features, self.classes_)
+        route = self._route(features)
+        if route.any():
+            quantum = _aligned_proba(self.quantum_, features[route], self.classes_)
+            classical[route] = quantum
+        return classical
+
+    def predict(self, X):
+        return self.classes_[self.predict_proba(X).argmax(axis=1)]
+
+
+def _aligned_proba(estimator, X, classes: np.ndarray) -> np.ndarray:
+    """Return estimator probabilities in the requested class order."""
+    probabilities = estimator.predict_proba(X)
+    aligned = np.zeros((len(X), len(classes)), dtype=float)
+    for index, label in enumerate(estimator.classes_):
+        aligned[:, np.searchsorted(classes, label)] = probabilities[:, index]
+    return aligned
+
+
+def build_ensemble(num_features: int, folds: int = 3, min_gain: float = 0.0, **qsm_options: Any):
+    """Classical/QSM ensemble with cross-fitted sample-level gain routing."""
+    return QuantumEnsembleClassifier(folds=folds, min_gain=min_gain, qsm_options=qsm_options)
+
+
 class Classifier(Protocol):
     """Scikit-learn like classifier"""
 
@@ -106,6 +219,8 @@ MODELS: dict[str, Callable[..., Classifier]] = {
     "svc": build_svc,
     "qsvc": build_qsvc,
     "qnn": build_qnn,
+    "qsm": build_qsm,
+    "ensemble": build_ensemble,
 }
 
 

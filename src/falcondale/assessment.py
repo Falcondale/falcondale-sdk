@@ -46,7 +46,8 @@ from sklearn.preprocessing import LabelEncoder, MinMaxScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from . import tabular
-from .classifiers import MAX_QSVC_QUBITS, compute_metrics
+from .classifiers import compute_metrics
+from .limits import MAX_QSM_FEATURES, MAX_QSVC_QUBITS
 
 # Weights of each sub-score in the final score
 WEIGHTS = {
@@ -490,6 +491,9 @@ class QMLAssessor(BaseEstimator):
           products, reaching higher frequencies and interactions
         * **qnn**: amplitude embedding, n features need ceil(log2 n) qubits, so it fits large
           feature spaces in small budgets, at the price of trainability
+        * **qsm**: input-conditioned Hamiltonian encoding with a logarithmic qubit count
+        * **ensemble**: a cross-fitted router sends samples to a QSM specialist when its
+          estimated per-sample log-loss gain over the classical baseline is positive
         * **svc**: the classical baseline, the better the less suitable the dataset is for QML
 
         Returns:
@@ -535,6 +539,13 @@ class QMLAssessor(BaseEstimator):
             qnn -= 10
             qnn_reasons.append("few samples to train the circuit parameters")
 
+        qsm_qubits = max(1, math.ceil(math.log2(n_features + 1)))
+        qsm = qnn
+        qsm_reasons = [
+            f"input-conditioned spectral encoding fits {n_features} features in {qsm_qubits} qubits",
+            "QSM is experimental and may need more training time than the baseline models",
+        ]
+
         # A classically easy task is better served by the classical model, whatever the other criteria say
         svc = max(100 - self.score_, 100 - subs["difficulty"])
         svc_reasons = [f"classical baseline, overall QML suitability is {self.verdict_.lower()}"]
@@ -545,6 +556,14 @@ class QMLAssessor(BaseEstimator):
             ("qsvc", {"backend": "pennylane"}, angle, n_features, kernel_ok, angle_reasons),
             ("qsvc", {"backend": "qiskit"}, zz, n_features, kernel_ok, zz_reasons),
             ("qnn", {}, qnn, qnn_qubits, qnn_qubits <= self.n_qubits, qnn_reasons),
+            (
+                "qsm",
+                {},
+                qsm,
+                qsm_qubits,
+                qsm_qubits <= self.n_qubits and n_features <= MAX_QSM_FEATURES,
+                qsm_reasons,
+            ),
             ("svc", {}, svc, 0, True, svc_reasons),
         ]
         recommendations = [
@@ -554,7 +573,16 @@ class QMLAssessor(BaseEstimator):
                 round(float(np.clip(score, 0.0, 100.0)), 1) if feasible else 0.0,
                 qubits,
                 feasible,
-                reasons if feasible else [too_many if model == "qsvc" else f"needs {qubits} qubits", *reasons],
+                reasons
+                if feasible
+                else [
+                    too_many
+                    if model == "qsvc"
+                    else f"QSM supports at most {MAX_QSM_FEATURES} features"
+                    if model == "qsm" and n_features > MAX_QSM_FEATURES
+                    else f"needs {qubits} qubits",
+                    *reasons,
+                ],
             )
             for model, options, score, qubits, feasible, reasons in candidates
         ]

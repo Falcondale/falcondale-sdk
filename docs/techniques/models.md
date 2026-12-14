@@ -79,6 +79,24 @@ The training progress can be printed by passing `verbose=True`.
 
 Current implementation performs [Amplitude Embedding](https://pennylane.ai/qml/glossary/quantum_embedding/), so $n$ features only need $\lceil \log_2 n \rceil$ qubits, followed by strongly entangling layers. We would like to extend this so that advanced users can try out different setups for both data embedding as well as layer structures.
 
+### Quantum Spectral Model (QSM)
+
+QSM uses an input-conditioned Hamiltonian: each feature row is lifted to a Hankel matrix, placed in a symmetric block Hamiltonian, and uploaded through its unitary evolution. The resulting eigengaps depend on the input sample, unlike a fixed angle encoding. QSM is available as an experimental PennyLane model and currently requires 2–32 numeric features; the cap bounds the per-sample eigendecomposition cost.
+
+```python
+model = myproject.evaluate("qsm", epochs=20, uploads=3, random_state=7)
+```
+
+### Sample-level quantum routing
+
+`ensemble` combines a calibrated classical SVC with a QSM specialist. It creates out-of-fold predictions on the training data, learns a router from per-sample log-loss improvements, and sends a sample to QSM only when the predicted gain exceeds `min_gain`. The final test split is not used to fit either expert or the router.
+
+```python
+model = myproject.evaluate("ensemble", folds=3, min_gain=0.0, epochs=10, random_state=7)
+```
+
+This opt-in ensemble trains several QSM models, so it takes longer than training one classifier. The estimated gain is learned from training folds and does not guarantee that QSM improves every routed prediction.
+
 ### Using the models outside Falcondale
 
 Every model follows the [scikit-learn](https://scikit-learn.org/) estimator API. The trained estimator is available as `model.estimator`, and the classes can be used directly in your own pipelines.
