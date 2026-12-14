@@ -13,6 +13,12 @@ uv run pre-commit install --install-hooks
 
 That installs the package in editable mode together with the development tools: [ruff](https://docs.astral.sh/ruff/) for linting and formatting, [ty](https://docs.astral.sh/ty/) for type checking, [pytest](https://docs.pytest.org/) for testing and [commitizen](https://commitizen-tools.github.io/commitizen/) for commit messages and releases.
 
+To run the example notebooks locally, install the notebook dependencies as well:
+
+```bash
+uv sync --all-extras --group notebook
+```
+
 ```
 uv run pytest -m "not slow"   # quick feedback
 uv run pytest --cov           # everything, quantum simulations included
