@@ -14,6 +14,9 @@ def customers(n: int = 300, seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     plan = rng.choice(["basic", "plus", "premium"], n)
     tenure = rng.integers(1, 72, n).astype(float)
+    signup = pd.DatetimeIndex(
+        [pd.Timestamp("2026-10-01") - pd.Timedelta(days=int(days)) for days in tenure * 30]
+    ).strftime("%Y-%m-%d")
     df = pd.DataFrame(
         {
             "plan": plan,
@@ -21,7 +24,7 @@ def customers(n: int = 300, seed: int = 0) -> pd.DataFrame:
             "city": rng.choice(["Bilbao", "Donostia", "Gasteiz", None], n),
             "tenure": tenure,
             "fee": rng.normal(40, 10, n),
-            "signup": (pd.Timestamp("2026-10-01") - pd.to_timedelta(tenure * 30, unit="D")).strftime("%Y-%m-%d"),
+            "signup": signup,
             "country": "ES",
             "job": rng.choice([f"role {i}" for i in range(30)], n),
             "churn": (np.cos(np.pi * tenure / 36) + rng.normal(0, 0.5, n) > 0).astype(int),
