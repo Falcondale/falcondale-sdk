@@ -6,7 +6,6 @@ All notable changes to this project are documented in this file. It is generated
 
 ### Feat
 
-- add quantum spectral and routed ensemble models
 - add quantum spectral and routed ensemble models (#51)
 - support Python 3.14
 
