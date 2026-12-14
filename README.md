@@ -55,7 +55,7 @@ model.save("qsvc.pkl")
 | Data | Encoding of categories, text and dates, imputation of missing values and raw table diagnosis | skrub (`tabular`) |
 | Assessment | QML suitability score and model ranking from Fourier spectra, trainability, circuit depth and classical baselines | scikit-learn, rich |
 | Feature selection | `sa` simulated annealing, `sb` simulated bifurcation, `qaoa`, `exact` | dimod, dwave-samplers, simulated-bifurcation, Qiskit |
-| Classification | `qsvc` (Qiskit or PennyLane backend), `qnn`, `svc` classical baseline | Qiskit Machine Learning, PennyLane, PyTorch, scikit-learn |
+| Classification | `qsvc` (Qiskit or PennyLane backend), `qnn`, `qsm`, `ensemble`, `svc` classical baseline | Qiskit Machine Learning, PennyLane, PyTorch, scikit-learn |
 | Clustering | `pqc` probabilistic quantum clustering, `qc` Horn and Gottlieb quantum clustering, `qkmeans` quantum k-means and k-medians | APQC (`pqc`), NumPy |
 
 Every model follows the scikit-learn estimator API, so you can also use them in your own pipelines. Run `Project.list_options()` to see what is available.

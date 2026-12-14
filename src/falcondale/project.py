@@ -277,6 +277,9 @@ class Project:
         * **svc**: Classical Support Vector Classifier (baseline)
         * **qsvc**: For Quantum Support Vector Classifier (`backend="qiskit"` or `backend="pennylane"`)
         * **qnn**: For Quantum Neural Network (`layers`, `epochs`, `learning_rate`,...)
+        * **qsm**: Quantum Spectral Model with input-conditioned Hamiltonian encoding
+        * **ensemble**: SVC/QSM ensemble with cross-fitted sample routing when QSM is predicted
+          to improve log loss (`folds`, `min_gain`, and QSM training options)
         * **auto**: The most suitable model according to `assess`, which is run first if the
           project has not been assessed yet or the features changed since
 

@@ -5,7 +5,7 @@ Falcondale aims to make Quantum Machine Learning easy to use but also highly ada
 * Simple and easy **data preprocessing** for the purpose, including tables with categories, free text, dates and missing values thanks to [skrub](https://skrub-data.org/). You can bring your own data engineering practices but we also want to make it easy for those new to the field
 * **QML assessment** telling how well suited a dataset is for quantum models, why, and which of Falcondale's models to try first
 * **Quantum Feature Selection** using _state-of-the-art_ techniques: simulated annealing, simulated bifurcation and QAOA
-* **Quantum Classification** models with a diverse set of options: Quantum Support Vector Machines and Quantum Neural Networks, together with a classical baseline to compare against
+* **Quantum Classification** models with a diverse set of options: Quantum Support Vector Machines, Quantum Neural Networks, a Quantum Spectral Model and a sample-routed QSM ensemble, together with a classical baseline to compare against
 * **Quantum Clustering** by means of quantum inspired approaches like Probabilistic Quantum Clustering and Horn and Gottlieb Quantum Clustering, or quantum k-means with distances estimated by interference, all with a train/test workflow for unseen samples
 
 All these features count with a broad set of options so that each one can be customized and enable benchmarking. It also brings together some industry widely adopted frameworks so that contributions to these can be included as the usage grows.

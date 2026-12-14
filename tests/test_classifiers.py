@@ -3,7 +3,7 @@ import pickle
 import numpy as np
 import pytest
 
-from falcondale.classifiers import MAX_QSVC_QUBITS, build_qsvc, compute_metrics, train_and_evaluate
+from falcondale.classifiers import MAX_QSVC_QUBITS, build_qsm, build_qsvc, compute_metrics, train_and_evaluate
 from falcondale.data import Dataset
 from falcondale.exceptions import TooManyQubitsNeeded
 
@@ -37,6 +37,20 @@ def test_unknown_model(dataset):
 def test_qsvc_qubit_limit():
     with pytest.raises(TooManyQubitsNeeded):
         build_qsvc(MAX_QSVC_QUBITS + 1)
+
+
+def test_qsm_feature_limit():
+    with pytest.raises(ValueError, match="supports between 2 and 32"):
+        build_qsm(33)
+
+
+def test_qsm_encoding_is_unitary():
+    from falcondale.helpers.qsm import hankel_block_unitary
+
+    unitaries = hankel_block_unitary(np.array([[0.1, 0.4, 0.8, 0.2], [0.8, 0.1, 0.3, 0.9]]))
+    assert unitaries.shape == (2, 8, 8)
+    identity = np.broadcast_to(np.eye(8), (2, 8, 8))
+    np.testing.assert_allclose(unitaries.conj().transpose(0, 2, 1) @ unitaries, identity, atol=1e-8)
 
 
 def test_qsvc_unknown_backend():
