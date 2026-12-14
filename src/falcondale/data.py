@@ -42,6 +42,7 @@ class Dataset:
         self._scaler: MinMaxScaler | None = None
         self._dim_reduce: PCA | None = None
         self._features: pd.DataFrame | None = None
+        self._profile: dict | None = None
 
     @property
     def features(self) -> pd.DataFrame:
@@ -50,7 +51,7 @@ class Dataset:
             raise RuntimeError("No features available yet! Try calling preprocess() first.")
         return self._features
 
-    def profile(self) -> dict:
+    def profile(self, verbose: bool = True) -> dict:
         """
         Prints a short summary of the raw dataset highlighting common issues
         and returns it as a dictionary.
@@ -58,19 +59,25 @@ class Dataset:
         Returns:
             dict: Summary values (samples, columns, missing ratio, ...)
         """
-        df = self._rawdataset
-        feats = df[self._columns]
-        non_numeric = [col for col in feats.columns if not pd.api.types.is_numeric_dtype(feats[col])]
-        summary: dict = {
-            "samples": len(df),
-            "columns": len(df.columns),
-            "missing_ratio": float(df.isna().to_numpy().mean()),
-            "duplicated_rows": int(df.duplicated().sum()),
-            "non_numeric_columns": non_numeric,
-            "constant_columns": [col for col in feats.columns if feats[col].nunique(dropna=False) <= 1],
-        }
-        if self.target:
-            summary["target_balance"] = df[self.target].value_counts(normalize=True).to_dict()
+        if self._profile is None:
+            df = self._rawdataset
+            feats = df[self._columns]
+            non_numeric = [col for col in feats.columns if not pd.api.types.is_numeric_dtype(feats[col])]
+            self._profile = {
+                "samples": len(df),
+                "features": len(feats.columns),
+                "columns": len(df.columns),
+                "missing_ratio": float(df.isna().to_numpy().mean()),
+                "duplicated_rows": int(df.duplicated().sum()),
+                "non_numeric_columns": non_numeric,
+                "constant_columns": [col for col in feats.columns if feats[col].nunique(dropna=False) <= 1],
+            }
+            if self.target:
+                self._profile["target_balance"] = df[self.target].value_counts(normalize=True).to_dict()
+
+        summary = self._profile
+        if not verbose:
+            return summary
 
         print(f"Number of samples on the dataset: {summary['samples']}")
         print(f"Number of columns on the dataset: {summary['columns']}")
@@ -81,8 +88,11 @@ class Dataset:
         print(f"Ratio of cells with missing values: {summary['missing_ratio']:.2%}")
         if summary["duplicated_rows"]:
             print(f"There are {summary['duplicated_rows']} duplicated rows.")
-        if non_numeric:
-            print(f"Some features are not numeric, preprocess() will encode them with skrub: {non_numeric}")
+        if summary["non_numeric_columns"]:
+            print(
+                "Some features are not numeric, preprocess() will encode them with skrub: "
+                f"{summary['non_numeric_columns']}"
+            )
         else:
             print("All data is numeric therefore little preprocessing might need to be done.")
         if summary["constant_columns"]:

@@ -9,6 +9,7 @@ Classes:
 """
 
 import importlib.util
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +72,7 @@ class Project:
                 input_data dataframe
         """
         self._data = Dataset(input_data, target)
+        self._profile = deepcopy(self._data.profile(verbose=False))
         self._assessment: QMLAssessor | None = None
         self._assessed_columns: list[str] = []
 
@@ -122,7 +124,8 @@ class Project:
         Returns:
             dict: Summary of the dataset
         """
-        return self._data.profile()
+        self._data.profile()
+        return deepcopy(self._profile)
 
     def table_report(self, **kwargs: Any) -> "TableReport":
         """
@@ -234,6 +237,7 @@ class Project:
             self._data.get_target(),
             table=self._data.raw_features(),
             encoder_options=self._data.encoder_options,
+            profile=self._profile,
         )
         self._assessed_columns = self._data.columns()
         return self._assessment

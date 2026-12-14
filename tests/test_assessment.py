@@ -44,6 +44,57 @@ def test_class_balance():
     assert class_balance(np.array(["a"] * 95 + ["b"] * 5))[1] == "severe"
 
 
+def test_project_assessment_uses_profile_and_drops_constant_columns():
+    df = pd.DataFrame({"signal": np.tile([0.0, 1.0], 60), "noise": np.arange(120), "constant": 1})
+    df["target"] = np.tile([0, 1], 60)
+    project = Project(df, target="target")
+    project.preprocess()
+
+    assessor = project.assess(baseline=False, kernel=False, diagnose=False)
+
+    assert [s.name for s in assessor.feature_spectra_] == ["signal", "noise"]
+    assert assessor.n_features_in_ == 2
+    assert "constant" in project.profile_dataset()["constant_columns"]
+
+
+def test_imbalance_lowers_quantum_recommendations():
+    X = np.column_stack([np.arange(200, dtype=float), np.arange(200, dtype=float) % 7])
+    y = np.tile([0, 1], 100)
+    balanced = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(X, y)
+    imbalanced = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(
+        X, y, profile={"target_balance": {0: 0.95, 1: 0.05}}
+    )
+    balanced_scores = {r.name: r.score for r in balanced.recommendations_}
+    imbalanced_scores = {r.name: r.score for r in imbalanced.recommendations_}
+
+    assert imbalanced.balance_[1] == "severe"
+    assert imbalanced_scores["qsvc (backend=pennylane)"] < balanced_scores["qsvc (backend=pennylane)"]
+    assert imbalanced_scores["qnn"] < balanced_scores["qnn"]
+
+
+def test_qnn_uses_sample_to_feature_ratio():
+    X, y = datasets.make_classification(120, n_features=20, n_informative=5, random_state=0)
+    assessor = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(X, y)
+
+    qnn = next(rec for rec in assessor.recommendations_ if rec.model == "qnn")
+    assert assessor.details_["sample_feature_ratio"] == 6
+    assert any("sample-to-feature ratio" in reason for reason in qnn.reasons)
+
+
+def test_profile_flags_assessment_reliability():
+    df = pd.DataFrame({"x": [0.0, 0.0, 1.0, np.nan, 1.0, 0.0], "target": [0, 0, 1, 1, 1, 0]})
+    df = pd.concat([df, df.iloc[[0]]], ignore_index=True)
+    project = Project(df, target="target")
+    project.preprocess()
+
+    assessor = project.assess(baseline=False, kernel=False, diagnose=False)
+
+    assert not assessor.data_quality_["reliable"]
+    assert assessor.data_quality_["missing_ratio"] > 0
+    assert assessor.data_quality_["duplicated_rows"] > 0
+    assert any("Assessment reliability is reduced" in hint for hint in assessor.advice())
+
+
 def test_assessor_scores(circles):
     assessor = QMLAssessor().fit(*circles)
 

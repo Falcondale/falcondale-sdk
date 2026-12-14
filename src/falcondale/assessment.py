@@ -369,7 +369,14 @@ class QMLAssessor(BaseEstimator):
         self.random_state = random_state
         self.diagnose = diagnose
 
-    def fit(self, X, y, table: pd.DataFrame | None = None, encoder_options: dict | None = None) -> QMLAssessor:
+    def fit(
+        self,
+        X,
+        y,
+        table: pd.DataFrame | None = None,
+        encoder_options: dict | None = None,
+        profile: dict | None = None,
+    ) -> QMLAssessor:
         """
         Runs the assessment.
 
@@ -380,6 +387,7 @@ class QMLAssessor(BaseEstimator):
             table (pd.DataFrame): (Optional) Raw table the features come from, for the diagnosis. By
                 default X itself when it is a dataframe
             encoder_options (dict): (Optional) `make_encoder` options used to encode the raw table
+            profile (dict): (Optional) Raw dataset profile from `Dataset.profile`
 
         Returns:
             QMLAssessor: The fitted assessor
@@ -399,9 +407,17 @@ class QMLAssessor(BaseEstimator):
         if len(np.unique(y)) < 2:
             raise ValueError("At least two classes are needed to assess a classification task.")
 
+        constant_names = {str(name) for name in profile.get("constant_columns", [])} if profile else set()
+        keep = np.array([name not in constant_names for name in names])
+        X, names = X[:, keep], [name for name, retained in zip(names, keep, strict=True) if retained]
+        varying = np.nanvar(X, axis=0) > 0 if X.shape[1] else np.array([], dtype=bool)
+        X, names = X[:, varying], [name for name, retained in zip(names, varying, strict=True) if retained]
+        if X.shape[1] == 0:
+            raise ValueError("At least one non-constant feature is needed to assess a classification task.")
         X = np.nan_to_num(np.where(np.isfinite(X), X, np.nan), nan=0.0)
         X = MinMaxScaler().fit_transform(X)
-        self.n_samples_in_, self.n_features_in_ = X.shape
+        self.n_samples_in_ = int(profile.get("samples", X.shape[0])) if profile else X.shape[0]
+        self.n_features_in_ = X.shape[1]
         self.n_classes_ = len(np.unique(y))
 
         if self.max_samples is not None and self.max_samples < len(y):
@@ -417,7 +433,22 @@ class QMLAssessor(BaseEstimator):
             feature_spectrum(X[:, i], y, names[i], self.energy_threshold, self.max_frequencies, rng)
             for i in range(X.shape[1])
         ]
-        self.balance_ = class_balance(y)
+        if profile and profile.get("target_balance"):
+            proportions = list(profile["target_balance"].values())
+            ratio = min(proportions) / max(proportions)
+            label = "balanced" if ratio >= 0.8 else "mild" if ratio >= 0.4 else "moderate" if ratio >= 0.1 else "severe"
+            self.balance_ = (ratio, label)
+        else:
+            self.balance_ = class_balance(y)
+        missing_ratio = float(profile.get("missing_ratio", 0.0)) if profile else 0.0
+        duplicated_rows = int(profile.get("duplicated_rows", 0)) if profile else 0
+        duplicate_ratio = duplicated_rows / max(1, int(profile.get("samples", len(y))) if profile else len(y))
+        self.data_quality_ = {
+            "missing_ratio": missing_ratio,
+            "duplicated_rows": duplicated_rows,
+            "duplicate_ratio": duplicate_ratio,
+            "reliable": missing_ratio < 0.05 and duplicate_ratio < 0.05,
+        }
         self.baseline_ = classical_baseline(X, y, self.random_state) if self.baseline else None
         self.kernel_spectrum_ = (
             kernel_spectrum(X, gamma=self.kernel_gamma, random_state=self.random_state) if self.kernel else None
@@ -475,6 +506,8 @@ class QMLAssessor(BaseEstimator):
             "qubits_needed": qubits_needed,
             "lr_balanced_accuracy": lr_bacc,
             "nonlinearity_gap": gap,
+            "sample_feature_ratio": self.samples_used_ / max(1, self.features_used_),
+            **self.data_quality_,
         }
 
     def _check_fitted(self):
@@ -510,15 +543,24 @@ class QMLAssessor(BaseEstimator):
         reach_one = 100 - d["unreachable_zero_pct"]
         reach_two = 100 - d["unreachable_ternary_pct"]
         gap = d["nonlinearity_gap"]
+        imbalance_penalty = 12 if self.balance_[1] == "severe" else 5 if self.balance_[1] == "moderate" else 0
 
         angle = 0.4 * self.score_ + 0.6 * (0.6 * reach_one + 0.4 * subs["fourier"]) - 10 * large
+        angle -= imbalance_penalty
         angle_reasons = [f"{reach_one:.0f}% of the frequencies within reach of a single rotation"]
+        if imbalance_penalty:
+            angle_reasons.append(
+                f"{self.balance_[1]} class imbalance reduces kernel reliability (-{imbalance_penalty})"
+            )
         if reach_one >= 80:
             angle += 10
             angle_reasons.append("smooth boundary, the simplest encoding should be enough")
         zz = 0.4 * self.score_ + 0.6 * (0.6 * reach_two + 0.4 * subs["fourier"]) + min(15.0, 50 * max(gap, 0))
         zz -= 10 * large
+        zz -= imbalance_penalty
         zz_reasons = [f"{reach_two:.0f}% of the frequencies within reach of a repeated encoding"]
+        if imbalance_penalty:
+            zz_reasons.append(f"{self.balance_[1]} class imbalance reduces kernel reliability (-{imbalance_penalty})")
         if gap > 0.02:
             zz_reasons.append(f"decision tree beats logistic regression by {gap:+.3f}, feature products may help")
         if n_features > 8:
@@ -531,13 +573,26 @@ class QMLAssessor(BaseEstimator):
 
         qnn_qubits = max(1, math.ceil(math.log2(n_features)))
         qnn = 0.4 * self.score_ + 0.6 * (0.5 * subs["trainability"] + 0.5 * subs["difficulty"])
+        qnn -= imbalance_penalty
         qnn_reasons = [f"amplitude embedding fits {n_features} features in {qnn_qubits} qubit{'s' * (qnn_qubits > 1)}"]
+        if imbalance_penalty:
+            qnn_reasons.append(
+                f"{self.balance_[1]} class imbalance reduces circuit training reliability (-{imbalance_penalty})"
+            )
         if not kernel_ok:
             qnn += 15
             qnn_reasons.append("the only quantum model fitting the qubit budget")
         if self.samples_used_ < 200:
             qnn -= 10
             qnn_reasons.append("few samples to train the circuit parameters")
+        sample_feature_ratio = self.samples_used_ / max(1, self.features_used_)
+        ratio_penalty = 10 if sample_feature_ratio < 10 else 5 if sample_feature_ratio < 20 else 0
+        if ratio_penalty:
+            qnn -= ratio_penalty
+            qnn_reasons.append(
+                f"low sample-to-feature ratio ({sample_feature_ratio:.1f}) reduces confidence in circuit training "
+                f"(-{ratio_penalty})"
+            )
 
         qsm_qubits = max(1, math.ceil(math.log2(n_features + 1)))
         qsm = qnn
@@ -614,6 +669,13 @@ class QMLAssessor(BaseEstimator):
             hints.append("A linear model already solves the task, a quantum kernel is unlikely to add value.")
         if self.balance_[1] in ("moderate", "severe"):
             hints.append("Classes are imbalanced, use class weights or resampling before training.")
+        if not self.data_quality_["reliable"]:
+            concerns = []
+            if self.data_quality_["missing_ratio"] >= 0.05:
+                concerns.append(f"{self.data_quality_['missing_ratio']:.1%} missing values")
+            if self.data_quality_["duplicate_ratio"] >= 0.05:
+                concerns.append(f"{self.data_quality_['duplicate_ratio']:.1%} duplicated rows")
+            hints.append("Assessment reliability is reduced by " + " and ".join(concerns) + ".")
         if self.n_qubits < d["qubits_needed"]:
             hints.append(
                 f"Raise the qubit budget to {d['qubits_needed']} or reduce the features with "
@@ -641,6 +703,7 @@ class QMLAssessor(BaseEstimator):
             "sub_scores": dict(self.sub_scores_),
             "details": dict(self.details_),
             "balance": {"ratio": self.balance_[0], "label": self.balance_[1]},
+            "data_quality": dict(self.data_quality_),
             "baseline": self.baseline_,
             "kernel_spectrum": self.kernel_spectrum_,
             "feature_spectra": [vars(s) for s in self.feature_spectra_],
