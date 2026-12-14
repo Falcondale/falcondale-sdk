@@ -115,6 +115,8 @@ class Project:
             ```
         """
         self._data.preprocess(reduced_dimension=reduced_dimension, method=method, encode=encode, **kwargs)
+        self._assessment = None
+        self._assessed_columns = []
 
     def profile_dataset(self) -> dict:
         """

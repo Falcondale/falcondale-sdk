@@ -109,6 +109,16 @@ class Dataset:
         """
         return self._rawdataset[[col for col in self._rawdataset.columns if col != self.target]]
 
+    def reset(self):
+        """Clear fitted preprocessing state and restore the full raw feature selection."""
+        self._columns = [col for col in self._rawdataset.columns if col != self.target]
+        self._encoder = None
+        self.encoder_options = {}
+        self._numeric_columns = []
+        self._scaler = None
+        self._dim_reduce = None
+        self._features = None
+
     def _numeric(self, raw: pd.DataFrame) -> pd.DataFrame:
         if self._encoder is not None:
             # skrub encodes categories as float32, scaling them in float64 keeps features within [0, 1]
@@ -125,6 +135,7 @@ class Dataset:
         """
         Preprocessing of the dataset: makes every feature numeric and fully informed, then scales
         the features into the [0, 1] range. Optionally, reduces the dimension of the feature space using PCA.
+        Each call resets the fitted preprocessing state and starts again from the original raw features.
 
         Numeric tables simply get their missing values filled with zeros. Tables with non numeric
         columns (categories, text, dates) are encoded with skrub and missing values are filled with
@@ -137,6 +148,7 @@ class Dataset:
                 True always does (also median imputation for numeric tables), False never does
             **encoder_options: `make_encoder` options (`cardinality_threshold`, `string_components`,...)
         """
+        self.reset()
         raw = self.raw_features()
         non_numeric = non_numeric_columns(raw)
         if encode is False and non_numeric:
