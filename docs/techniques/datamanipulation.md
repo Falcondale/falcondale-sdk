@@ -29,6 +29,8 @@ All data is numeric therefore little preprocessing might need to be done.
 
 The same information is returned as a dictionary, in case you want to use it programmatically.
 
+That dictionary is not just for display. `Project` stores the profile when it is created and passes it to `assess()`, where constant columns are dropped before counting features and qubits, class balance is taken from the raw table, and missing or duplicated values at 5% or more flag the assessment as unreliable. See [QML assessment](assessment.md#the-dataset-profile) for how each of these changes the model ranking.
+
 For a closer look, `table_report()` builds an interactive [skrub](https://skrub-data.org/) report with the distribution of every column, missing values and how columns relate to each other. It renders in notebooks and `.open()` shows it in the browser.
 
 ```py

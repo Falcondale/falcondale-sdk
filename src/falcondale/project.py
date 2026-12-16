@@ -9,6 +9,7 @@ Classes:
 """
 
 import importlib.util
+import textwrap
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -210,6 +211,12 @@ class Project:
         circuit depth needed, how hard the task is for classical baselines, the class balance
         and the qubit budget. See `falcondale.assessment.QMLAssessor` for the details.
 
+        The profile taken when the project was created is passed along: constant columns are
+        dropped before counting features, moderate or severe imbalance lowers the quantum
+        model scores, the sample-to-feature ratio lowers the circuit model scores, and
+        missing or duplicated values at 5% or more mark the assessment as unreliable (which
+        also keeps `evaluate("auto")` from picking the routed ensemble).
+
         With `falcondale[tabular]` installed the raw table is diagnosed too: how many features each
         column becomes, missing values, redundant columns and columns unrelated to the target.
 
@@ -313,7 +320,8 @@ class Project:
                 self.assess()
             assert self._assessment is not None
             best = self._assessment.best_model
-            print(f"Assessment recommends {best.name}: {best.reasons[0]}")
+            recommendation = f"Assessment recommends {best.name}: {best.reasons[0]}"
+            print(textwrap.fill(recommendation, width=80, subsequent_indent="    "))
             model, kwargs = best.model, {**best.options, **kwargs}
         estimator, report, metrics = train_and_evaluate(model, self._data, test_size=test_size, **kwargs)
         return Model(self._data, model, estimator, report, metrics)

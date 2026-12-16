@@ -3,6 +3,7 @@ This module implements the data structure that will be used
 along any steps of a Falcondale project.
 """
 
+import textwrap
 from typing import Any
 
 import numpy as np
@@ -90,13 +91,23 @@ class Dataset:
             print(f"There are {summary['duplicated_rows']} duplicated rows.")
         if summary["non_numeric_columns"]:
             print(
-                "Some features are not numeric, preprocess() will encode them with skrub: "
-                f"{summary['non_numeric_columns']}"
+                textwrap.fill(
+                    "Some features are not numeric, preprocess() will encode them with skrub: "
+                    f"{summary['non_numeric_columns']}",
+                    width=80,
+                    subsequent_indent="    ",
+                )
             )
         else:
             print("All data is numeric therefore little preprocessing might need to be done.")
         if summary["constant_columns"]:
-            print(f"Constant columns carry no information and could be dropped: {summary['constant_columns']}")
+            print(
+                textwrap.fill(
+                    f"Constant columns carry no information and could be dropped: {summary['constant_columns']}",
+                    width=80,
+                    subsequent_indent="    ",
+                )
+            )
 
         return summary
 

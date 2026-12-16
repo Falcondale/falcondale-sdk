@@ -28,11 +28,13 @@ nav:
     - Clustering train and test: 'examples/Clustering train and test.ipynb'
   - Reference:
     - 'reference.md'
+  - Acknowledgments:
+    - 'acknowledgements.md'
 
 theme:
   name: material
   logo: assets/logo.png
-  favicon: assets/logo.png
+  favicon: assets/favicon.png
   palette:
     # Palette toggle for light mode
     - scheme: default
@@ -77,6 +79,9 @@ markdown_extensions:
   - admonition
   - pymdownx.details
   - tables
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
 
 extra_javascript:
   - javascripts/mathjax.js

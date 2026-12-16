@@ -81,6 +81,67 @@ def test_qnn_uses_sample_to_feature_ratio():
     assert any("sample-to-feature ratio" in reason for reason in qnn.reasons)
 
 
+def _ensemble_ready_assessor():
+    """An assessor whose scores are tweaked so classical and QSM are close."""
+    X, y = datasets.make_classification(300, n_features=3, n_informative=2, n_redundant=0, random_state=0)
+    assessor = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(X, y)
+    assessor.score_ = 50.0
+    assessor.sub_scores_["trainability"] = 50.0
+    assessor.sub_scores_["difficulty"] = 60.0
+    return assessor
+
+
+def test_ensemble_tops_ranking_when_classical_and_qsm_scores_are_close():
+    assessor = _ensemble_ready_assessor()
+
+    recommendations = assessor.recommend_models()
+    ensemble = next(rec for rec in recommendations if rec.model == "ensemble")
+
+    assert ensemble.feasible
+    assert recommendations[0].model == "ensemble"
+    assert assessor.best_model.model == "ensemble"
+    assert any("routing hedges both" in reason for reason in ensemble.reasons)
+
+
+def test_ensemble_is_blocked_by_unreliable_or_thin_class_data():
+    assessor = _ensemble_ready_assessor()
+    assessor.data_quality_["reliable"] = False
+    ensemble = next(rec for rec in assessor.recommend_models() if rec.model == "ensemble")
+    assert not ensemble.feasible
+    assert ensemble.score == 0
+    assert any("reliability is reduced" in reason for reason in ensemble.reasons)
+
+    assessor = _ensemble_ready_assessor()
+    assessor.min_class_count_ = 3
+    ensemble = next(rec for rec in assessor.recommend_models() if rec.model == "ensemble")
+    assert not ensemble.feasible
+    assert any("at least 6 samples of every class" in reason for reason in ensemble.reasons)
+
+
+def test_qsm_needs_at_least_two_features():
+    X = np.column_stack([np.arange(60.0)])
+    y = np.tile([0, 1], 30)
+    assessor = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(X, y)
+
+    qsm = next(rec for rec in assessor.recommendations_ if rec.model == "qsm")
+    ensemble = next(rec for rec in assessor.recommendations_ if rec.model == "ensemble")
+
+    assert not qsm.feasible
+    assert any("between 2 and 32 features" in reason for reason in qsm.reasons)
+    assert not ensemble.feasible
+
+
+def test_qsm_reasons_explain_inherited_penalties():
+    X = np.column_stack([np.arange(200, dtype=float), np.arange(200, dtype=float) % 7])
+    y = np.tile([0, 1], 100)
+    assessor = QMLAssessor(baseline=False, kernel=False, diagnose=False).fit(
+        X, y, profile={"target_balance": {0: 0.95, 1: 0.05}}
+    )
+    qsm = next(rec for rec in assessor.recommendations_ if rec.model == "qsm")
+
+    assert any("imbalance reduces spectral training" in reason for reason in qsm.reasons)
+
+
 def test_profile_flags_assessment_reliability():
     df = pd.DataFrame({"x": [0.0, 0.0, 1.0, np.nan, 1.0, 0.0], "target": [0, 0, 1, 1, 1, 0]})
     df = pd.concat([df, df.iloc[[0]]], ignore_index=True)
