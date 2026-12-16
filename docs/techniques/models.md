@@ -95,7 +95,11 @@ model = myproject.evaluate("qsm", epochs=20, uploads=3, random_state=7)
 model = myproject.evaluate("ensemble", folds=3, min_gain=0.0, epochs=10, random_state=7)
 ```
 
-This opt-in ensemble trains several QSM models, so it takes longer than training one classifier. The estimated gain is learned from training folds and does not guarantee that QSM improves every routed prediction.
+This ensemble trains several QSM models (one per fold plus a final one), so it takes longer than training one classifier. The estimated gain is learned from training folds and does not guarantee that QSM improves every routed prediction.
+
+`evaluate("auto")` can pick `ensemble` too, but only when the assessment says the data can support a router: 2 to 32 features within the qubit budget, at least 6 samples of every class, at least 5 samples per feature, and a reliable profile (missing and duplicated values below 5%, see [QML assessment](assessment.md#the-dataset-profile)). It tops the ranking only when the classical and QSM scores are within 50 points of each other, since past that the dominant pure model is preferred over the extra cross-fitting cost.
+
+Two caveats are worth knowing. The router folds are random splits of the training rows, so duplicated rows can appear on both sides of a fold and inflate the estimated gain: profile the dataset first, as the assessment page describes. And when a class is too small to cross-fit, or no sample is predicted to gain from QSM, the ensemble quietly becomes the classical SVC only. Check `model.estimator.router_ is None` if a trained ensemble seems to behave exactly like the baseline.
 
 ### Using the models outside Falcondale
 

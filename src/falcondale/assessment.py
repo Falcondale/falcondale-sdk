@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -81,6 +82,26 @@ PRE_STYLE = (
     '<pre style="white-space:pre;overflow-x:auto;line-height:normal;'
     "font-family:Menlo,'DejaVu Sans Mono',consolas,'Courier New',monospace\">{code}</pre>"
 )
+
+# Rich exports ANSI colours as fixed hex values picked for a light terminal, which
+# wash out on a dark page. Swap each hex for a light-dark() pair so the report
+# follows the colour scheme of the document embedding it (notebook or docs).
+_HTML_COLOURS = {
+    "#008000": "light-dark(#15803d, #4ade80)",  # green
+    "#729c1f": "light-dark(#4d7c0f, #a3e635)",  # bright green
+    "#008080": "light-dark(#0e7490, #22d3ee)",  # cyan
+    "#7fbfbf": "light-dark(#0891b2, #67e8f9)",  # bright cyan
+    "#808000": "light-dark(#92400e, #facc15)",  # yellow
+    "#800000": "light-dark(#b91c1c, #f87171)",  # red
+    "#7f7f7f": "light-dark(#6b7280, #9ca3af)",  # dim
+    "#3a3a3a": "light-dark(#374151, #d1d5db)",  # dark grey
+}
+_HTML_COLOUR_RE = re.compile("|".join(map(re.escape, _HTML_COLOURS)), re.IGNORECASE)
+
+
+def _adaptive_html(html: str) -> str:
+    """Replace fixed rich hex colours with light-dark() pairs (see _HTML_COLOURS)."""
+    return _HTML_COLOUR_RE.sub(lambda m: _HTML_COLOURS[m.group(0).lower()], html)
 
 
 def _colour(score: float) -> str:
@@ -322,6 +343,9 @@ class QMLAssessor(BaseEstimator):
         details_ (dict): Values behind the sub-scores (frequencies, qubits needed, depth,...)
         feature_spectra_ (list[FeatureSpectrum]): Spectral summary of each analysed feature
         balance_ (tuple[float, str]): Class balance ratio and its label
+        data_quality_ (dict): Missing and duplicated share from the profile, and whether the
+            assessment is reliable (both below 5%)
+        min_class_count_ (int): Samples in the smallest class, bounding the folds a router can use
         baseline_ (dict | None): Out of fold metrics of the classical baselines
         kernel_spectrum_ (dict | None): RBF kernel eigenspectrum diagnostics
         table_ (TableDiagnosis | None): Diagnosis of the raw table (kinds, missing values, redundancy,...)
@@ -369,7 +393,14 @@ class QMLAssessor(BaseEstimator):
         self.random_state = random_state
         self.diagnose = diagnose
 
-    def fit(self, X, y, table: pd.DataFrame | None = None, encoder_options: dict | None = None) -> QMLAssessor:
+    def fit(
+        self,
+        X,
+        y,
+        table: pd.DataFrame | None = None,
+        encoder_options: dict | None = None,
+        profile: dict | None = None,
+    ) -> QMLAssessor:
         """
         Runs the assessment.
 
@@ -380,6 +411,7 @@ class QMLAssessor(BaseEstimator):
             table (pd.DataFrame): (Optional) Raw table the features come from, for the diagnosis. By
                 default X itself when it is a dataframe
             encoder_options (dict): (Optional) `make_encoder` options used to encode the raw table
+            profile (dict): (Optional) Raw dataset profile from `Dataset.profile`
 
         Returns:
             QMLAssessor: The fitted assessor
@@ -396,12 +428,22 @@ class QMLAssessor(BaseEstimator):
         names = [str(c) for c in X.columns] if hasattr(X, "columns") else [f"x{i}" for i in range(np.shape(X)[1])]
         X = np.asarray(X, dtype=float)
         y = LabelEncoder().fit_transform(np.asarray(y))
-        if len(np.unique(y)) < 2:
+        _, class_counts = np.unique(y, return_counts=True)
+        if len(class_counts) < 2:
             raise ValueError("At least two classes are needed to assess a classification task.")
+        self.min_class_count_ = int(np.min(class_counts))
 
+        constant_names = {str(name) for name in profile.get("constant_columns", [])} if profile else set()
+        keep = np.array([name not in constant_names for name in names])
+        X, names = X[:, keep], [name for name, retained in zip(names, keep, strict=True) if retained]
+        varying = np.nanvar(X, axis=0) > 0 if X.shape[1] else np.array([], dtype=bool)
+        X, names = X[:, varying], [name for name, retained in zip(names, varying, strict=True) if retained]
+        if X.shape[1] == 0:
+            raise ValueError("At least one non-constant feature is needed to assess a classification task.")
         X = np.nan_to_num(np.where(np.isfinite(X), X, np.nan), nan=0.0)
         X = MinMaxScaler().fit_transform(X)
-        self.n_samples_in_, self.n_features_in_ = X.shape
+        self.n_samples_in_ = int(profile.get("samples", X.shape[0])) if profile else X.shape[0]
+        self.n_features_in_ = X.shape[1]
         self.n_classes_ = len(np.unique(y))
 
         if self.max_samples is not None and self.max_samples < len(y):
@@ -417,7 +459,22 @@ class QMLAssessor(BaseEstimator):
             feature_spectrum(X[:, i], y, names[i], self.energy_threshold, self.max_frequencies, rng)
             for i in range(X.shape[1])
         ]
-        self.balance_ = class_balance(y)
+        if profile and profile.get("target_balance"):
+            proportions = list(profile["target_balance"].values())
+            ratio = min(proportions) / max(proportions)
+            label = "balanced" if ratio >= 0.8 else "mild" if ratio >= 0.4 else "moderate" if ratio >= 0.1 else "severe"
+            self.balance_ = (ratio, label)
+        else:
+            self.balance_ = class_balance(y)
+        missing_ratio = float(profile.get("missing_ratio", 0.0)) if profile else 0.0
+        duplicated_rows = int(profile.get("duplicated_rows", 0)) if profile else 0
+        duplicate_ratio = duplicated_rows / max(1, int(profile.get("samples", len(y))) if profile else len(y))
+        self.data_quality_ = {
+            "missing_ratio": missing_ratio,
+            "duplicated_rows": duplicated_rows,
+            "duplicate_ratio": duplicate_ratio,
+            "reliable": missing_ratio < 0.05 and duplicate_ratio < 0.05,
+        }
         self.baseline_ = classical_baseline(X, y, self.random_state) if self.baseline else None
         self.kernel_spectrum_ = (
             kernel_spectrum(X, gamma=self.kernel_gamma, random_state=self.random_state) if self.kernel else None
@@ -475,6 +532,9 @@ class QMLAssessor(BaseEstimator):
             "qubits_needed": qubits_needed,
             "lr_balanced_accuracy": lr_bacc,
             "nonlinearity_gap": gap,
+            "sample_feature_ratio": self.samples_used_ / max(1, self.features_used_),
+            "min_class_count": self.min_class_count_,
+            **self.data_quality_,
         }
 
     def _check_fitted(self):
@@ -493,7 +553,10 @@ class QMLAssessor(BaseEstimator):
           feature spaces in small budgets, at the price of trainability
         * **qsm**: input-conditioned Hamiltonian encoding with a logarithmic qubit count
         * **ensemble**: a cross-fitted router sends samples to a QSM specialist when its
-          estimated per-sample log-loss gain over the classical baseline is positive
+          estimated per-sample log-loss gain over the classical baseline is positive. It is
+          only ranked when the data can support it: 2 to 32 features within the qubit
+          budget, at least 6 samples per class, a sample-to-feature ratio of 5 or more and
+          a reliable profile (missing and duplicated values below 5%)
         * **svc**: the classical baseline, the better the less suitable the dataset is for QML
 
         Returns:
@@ -510,15 +573,24 @@ class QMLAssessor(BaseEstimator):
         reach_one = 100 - d["unreachable_zero_pct"]
         reach_two = 100 - d["unreachable_ternary_pct"]
         gap = d["nonlinearity_gap"]
+        imbalance_penalty = 12 if self.balance_[1] == "severe" else 5 if self.balance_[1] == "moderate" else 0
 
         angle = 0.4 * self.score_ + 0.6 * (0.6 * reach_one + 0.4 * subs["fourier"]) - 10 * large
+        angle -= imbalance_penalty
         angle_reasons = [f"{reach_one:.0f}% of the frequencies within reach of a single rotation"]
+        if imbalance_penalty:
+            angle_reasons.append(
+                f"{self.balance_[1]} class imbalance reduces kernel reliability (-{imbalance_penalty})"
+            )
         if reach_one >= 80:
             angle += 10
             angle_reasons.append("smooth boundary, the simplest encoding should be enough")
         zz = 0.4 * self.score_ + 0.6 * (0.6 * reach_two + 0.4 * subs["fourier"]) + min(15.0, 50 * max(gap, 0))
         zz -= 10 * large
+        zz -= imbalance_penalty
         zz_reasons = [f"{reach_two:.0f}% of the frequencies within reach of a repeated encoding"]
+        if imbalance_penalty:
+            zz_reasons.append(f"{self.balance_[1]} class imbalance reduces kernel reliability (-{imbalance_penalty})")
         if gap > 0.02:
             zz_reasons.append(f"decision tree beats logistic regression by {gap:+.3f}, feature products may help")
         if n_features > 8:
@@ -531,13 +603,30 @@ class QMLAssessor(BaseEstimator):
 
         qnn_qubits = max(1, math.ceil(math.log2(n_features)))
         qnn = 0.4 * self.score_ + 0.6 * (0.5 * subs["trainability"] + 0.5 * subs["difficulty"])
+        qnn -= imbalance_penalty
         qnn_reasons = [f"amplitude embedding fits {n_features} features in {qnn_qubits} qubit{'s' * (qnn_qubits > 1)}"]
+        imbalance_reason = ""
+        if imbalance_penalty:
+            imbalance_reason = (
+                f"{self.balance_[1]} class imbalance reduces circuit training reliability (-{imbalance_penalty})"
+            )
+            qnn_reasons.append(imbalance_reason)
         if not kernel_ok:
             qnn += 15
             qnn_reasons.append("the only quantum model fitting the qubit budget")
         if self.samples_used_ < 200:
             qnn -= 10
             qnn_reasons.append("few samples to train the circuit parameters")
+        sample_feature_ratio = self.samples_used_ / max(1, self.features_used_)
+        ratio_penalty = 10 if sample_feature_ratio < 10 else 5 if sample_feature_ratio < 20 else 0
+        ratio_reason = ""
+        if ratio_penalty:
+            qnn -= ratio_penalty
+            ratio_reason = (
+                f"low sample-to-feature ratio ({sample_feature_ratio:.1f}) reduces confidence in circuit training "
+                f"(-{ratio_penalty})"
+            )
+            qnn_reasons.append(ratio_reason)
 
         qsm_qubits = max(1, math.ceil(math.log2(n_features + 1)))
         qsm = qnn
@@ -545,12 +634,57 @@ class QMLAssessor(BaseEstimator):
             f"input-conditioned spectral encoding fits {n_features} features in {qsm_qubits} qubits",
             "QSM is experimental and may need more training time than the baseline models",
         ]
+        if imbalance_penalty:
+            # QSM inherits the QNN score, penalties included: say so in its own reasons
+            qsm_reasons.append(imbalance_reason.replace("circuit training", "spectral training"))
+        if self.samples_used_ < 200:
+            qsm_reasons.append("few samples to train the spectral model")
+        if ratio_penalty:
+            qsm_reasons.append(ratio_reason.replace("circuit training", "spectral training"))
 
         # A classically easy task is better served by the classical model, whatever the other criteria say
         svc = max(100 - self.score_, 100 - subs["difficulty"])
         svc_reasons = [f"classical baseline, overall QML suitability is {self.verdict_.lower()}"]
         if d["lr_balanced_accuracy"] > 0.9:
             svc_reasons.append(f"logistic regression already reaches {d['lr_balanced_accuracy']:.3f} balanced accuracy")
+
+        # The routed ensemble hedges the classical and QSM scores: its router only sends
+        # samples to QSM when the cross-fitted gain estimate is positive, so its floor is
+        # the classical model. It only tops the ranking when neither pure option dominates
+        # (their scores within 50 points), and the extra QSM fits cost a small penalty.
+        qsm_clipped = float(np.clip(qsm, 0.0, 100.0))
+        hedge = 10.0 * (1 - abs(svc - qsm_clipped) / 100)
+        ensemble = max(svc, qsm_clipped) + hedge - 5
+        ensemble_reasons = [
+            "cross-fitted router sends samples to QSM only when its predicted log-loss gain over SVC is positive"
+        ]
+        if hedge > 5:
+            ensemble_reasons.append(
+                f"classical ({svc:.0f}) and QSM ({qsm_clipped:.0f}) scores are close, routing hedges both"
+            )
+        if ratio_penalty:
+            ensemble -= 5
+            ensemble_reasons.append(
+                f"low sample-to-feature ratio ({sample_feature_ratio:.1f}) makes the router estimates noisy (-5)"
+            )
+        ensemble_reasons.append("trains a QSM per fold plus the final specialists, so it is slower than a single model")
+        min_class_count = getattr(self, "min_class_count_", 0)
+        ensemble_blocker = (
+            f"QSM supports between 2 and {MAX_QSM_FEATURES} features, this dataset has {n_features}"
+            if not 2 <= n_features <= MAX_QSM_FEATURES
+            else f"needs {qsm_qubits} qubits, budget is {self.n_qubits}"
+            if qsm_qubits > self.n_qubits
+            else f"needs at least 6 samples of every class to cross-fit the router, "
+            f"the smallest class has {min_class_count}"
+            if min_class_count < 6
+            else f"sample-to-feature ratio ({sample_feature_ratio:.1f}) is below 5, "
+            "too little data per feature to learn the router"
+            if sample_feature_ratio < 5
+            else "assessment reliability is reduced (missing or duplicated values at 5% or more), "
+            "fix the data before letting auto route samples to QSM"
+            if not getattr(self, "data_quality_", {}).get("reliable", True)
+            else ""
+        )
 
         candidates = [
             ("qsvc", {"backend": "pennylane"}, angle, n_features, kernel_ok, angle_reasons),
@@ -561,9 +695,10 @@ class QMLAssessor(BaseEstimator):
                 {},
                 qsm,
                 qsm_qubits,
-                qsm_qubits <= self.n_qubits and n_features <= MAX_QSM_FEATURES,
+                qsm_qubits <= self.n_qubits and 2 <= n_features <= MAX_QSM_FEATURES,
                 qsm_reasons,
             ),
+            ("ensemble", {}, ensemble, qsm_qubits, not ensemble_blocker, ensemble_reasons),
             ("svc", {}, svc, 0, True, svc_reasons),
         ]
         recommendations = [
@@ -578,8 +713,10 @@ class QMLAssessor(BaseEstimator):
                 else [
                     too_many
                     if model == "qsvc"
-                    else f"QSM supports at most {MAX_QSM_FEATURES} features"
-                    if model == "qsm" and n_features > MAX_QSM_FEATURES
+                    else ensemble_blocker
+                    if model == "ensemble"
+                    else f"QSM supports between 2 and {MAX_QSM_FEATURES} features"
+                    if model == "qsm" and not 2 <= n_features <= MAX_QSM_FEATURES
                     else f"needs {qubits} qubits",
                     *reasons,
                 ],
@@ -614,6 +751,13 @@ class QMLAssessor(BaseEstimator):
             hints.append("A linear model already solves the task, a quantum kernel is unlikely to add value.")
         if self.balance_[1] in ("moderate", "severe"):
             hints.append("Classes are imbalanced, use class weights or resampling before training.")
+        if not self.data_quality_["reliable"]:
+            concerns = []
+            if self.data_quality_["missing_ratio"] >= 0.05:
+                concerns.append(f"{self.data_quality_['missing_ratio']:.1%} missing values")
+            if self.data_quality_["duplicate_ratio"] >= 0.05:
+                concerns.append(f"{self.data_quality_['duplicate_ratio']:.1%} duplicated rows")
+            hints.append("Assessment reliability is reduced by " + " and ".join(concerns) + ".")
         if self.n_qubits < d["qubits_needed"]:
             hints.append(
                 f"Raise the qubit budget to {d['qubits_needed']} or reduce the features with "
@@ -641,6 +785,7 @@ class QMLAssessor(BaseEstimator):
             "sub_scores": dict(self.sub_scores_),
             "details": dict(self.details_),
             "balance": {"ratio": self.balance_[0], "label": self.balance_[1]},
+            "data_quality": dict(self.data_quality_),
             "baseline": self.baseline_,
             "kernel_spectrum": self.kernel_spectrum_,
             "feature_spectra": [vars(s) for s in self.feature_spectra_],
@@ -777,13 +922,15 @@ class QMLAssessor(BaseEstimator):
         Args:
             console (rich.console.Console): (Optional) Console to print to, a new one by default
         """
-        (console or Console()).print(self)
+        # Default to the same 80 columns as the notebook repr, so every rendering
+        # of the report (repr, report() and the docs screenshot) has the same size
+        (console or Console(width=80)).print(self)
 
     def _render(self, html: bool) -> str:
         console = Console(record=True, file=io.StringIO(), width=80, force_jupyter=False, color_system="truecolor")
         console.print(self)
         if html:
-            return console.export_html(inline_styles=True, code_format=PRE_STYLE)
+            return _adaptive_html(console.export_html(inline_styles=True, code_format=PRE_STYLE))
         return console.export_text()
 
     def _repr_mimebundle_(self, **kwargs) -> dict[str, str]:

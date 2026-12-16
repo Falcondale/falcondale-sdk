@@ -35,6 +35,19 @@ def test_pca_reduction(breast_cancer):
     assert ds.size() == (len(breast_cancer), 3)
 
 
+def test_repeated_preprocessing_reduces_original_features(breast_cancer):
+    ds = Dataset(breast_cancer, target="target")
+    ds.preprocess(reduced_dimension=5)
+    ds.preprocess(reduced_dimension=2)
+
+    fresh = Dataset(breast_cancer, target="target")
+    fresh.preprocess(reduced_dimension=2)
+
+    assert ds.columns() == fresh.columns() == ["pca0", "pca1"]
+    pd.testing.assert_frame_equal(ds.get_features(), fresh.get_features())
+    pd.testing.assert_frame_equal(ds.transform(breast_cancer), fresh.transform(breast_cancer))
+
+
 def test_unknown_reduction_method(breast_cancer):
     with pytest.raises(ValueError):
         Dataset(breast_cancer, target="target").preprocess(reduced_dimension=2, method="lda")

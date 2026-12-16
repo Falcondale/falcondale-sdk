@@ -8,7 +8,8 @@ assessment.report()
 ```
 
 <figure markdown>
-  ![assessment.svg](../assets/assessment.svg)
+  ![Assessment report](../assets/assessment-light.svg#only-light)
+  ![Assessment report](../assets/assessment-dark.svg#only-dark)
   <figcaption>Assessment report of a dataset with circular classes</figcaption>
 </figure>
 
@@ -61,6 +62,8 @@ The diagnostics are then mapped to the models Falcondale can train, as each one 
 * **`qsvc`, PennyLane backend**: angle embedding, one rotation per feature. It only expresses frequency 1, so it suits smooth boundaries
 * **`qsvc`, Qiskit backend**: the ZZ feature map repeats the encoding and adds products of features, reaching higher frequencies and interactions between features
 * **`qnn`**: amplitude embedding, $n$ features fit in $\lceil \log_2 n \rceil$ qubits. The only option when there are more features than qubits, at the price of a harder training
+* **`qsm`**: input-conditioned Hamiltonian encoding, $n$ features in $\lceil \log_2 (n + 1) \rceil$ qubits. Experimental, and it needs between 2 and 32 features
+* **`ensemble`**: a classical SVC plus a QSM specialist, with a cross-fitted router that sends each sample to QSM only when its estimated log-loss gain over the SVC is positive. It ranks first only when neither the classical nor the QSM score dominates and the data can support the router (see the profile section below)
 * **`svc`**: the classical baseline, ranked first when the task is classically easy or the dataset is not suited for QML
 
 Both QSVC flavours need a qubit per feature, so they are ruled out when the features exceed the qubit budget (16 at most, as kernels are computed from simulated statevectors).
@@ -78,6 +81,17 @@ model = myproject.evaluate("auto")
 ```
 
 If the project has not been assessed yet, or the features changed since (after `feature_selection` for example), `evaluate("auto")` runs the assessment first. Any argument given to `evaluate` overrides the recommended options.
+
+## The dataset profile
+
+`Project` profiles the raw dataset once when it is created and hands that profile to the assessor, so quantities measured on the raw table are not recomputed from the encoded features:
+
+* **Constant columns** are dropped before any spectrum is computed, so they do not count towards the feature count or the qubits needed. Columns that only become constant after encoding are dropped as well.
+* **Class balance** comes from the profile. The 10% balance sub-score above is part of the overall score, and on top of that a moderate imbalance lowers the `qsvc` (both backends), `qnn` and `qsm` ranking scores by 5 points, a severe imbalance by 12, because a tiny minority class makes kernel and circuit training noisy.
+* **Samples per feature** lower the `qnn` and `qsm` scores when there are few samples for each feature: 10 points below a ratio of 10, 5 below 20, on top of the penalty for fewer than 200 samples. The ratio is reported as `sample_feature_ratio` in `details_`.
+* **Reliability**: when 5% or more of the cells are missing, or 5% or more of the rows are duplicated, `data_quality_["reliable"]` is false and the report warns that preprocessing, which fills missing numeric values with 0, may have distorted the spectra. The missing and duplicated shares are in `data_quality_` and in `details_`.
+
+The routed `ensemble` has its own gates on top of the QSM ones (2 to 32 features within the qubit budget): at least 6 samples of every class so the router can be cross-fitted, a sample-to-feature ratio of at least 5, and a reliable profile. A ratio below 20 also costs it 5 points, since the router estimates get noisy. When the gates hold, `ensemble` tops the ranking only when the classical and QSM scores are within 50 points of each other. Past that, the dominant pure model wins and the extra cross-fitting, one QSM per fold plus a final one, is not worth its cost. Training `ensemble` explicitly with `evaluate("ensemble")` is always possible, whatever the assessment says.
 
 A common workflow is to assess the dataset, follow the hints in the report (dropping features without signal, reducing dimensions to fit the qubit budget, balancing classes) and assess again.
 
@@ -126,6 +140,8 @@ assessor.to_dict()  # everything as plain Python types, ready to be stored as JS
 ```
 
 Dataframes with non numeric columns are encoded the same way `preprocess()` does and diagnosed, `diagnose=False` skips the diagnosis. In Jupyter notebooks a fitted assessor renders the report directly. For large datasets `max_samples` analyses a stratified subsample and `max_features` the features with the highest variance, while `baseline=False` and `kernel=False` skip the classical baselines and the kernel diagnostics.
+
+To reuse a known profile, pass it to `fit(X, y, profile=...)`, for example the dictionary returned by `Dataset.profile()` or `Project.profile_dataset()`. Without a profile, balance is recomputed from `y` and the data quality is reported as clean, so the reliability flag and the constant column removal by name only apply when a profile is given.
 
 !!! note
     The assessment is a heuristic. It does not prove or rule out a quantum advantage, it points to the models worth training first and to the steps that could make a dataset friendlier to quantum models. The final word is always the comparison of the trained models against a classical baseline.

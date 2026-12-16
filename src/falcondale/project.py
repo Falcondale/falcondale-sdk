@@ -9,6 +9,8 @@ Classes:
 """
 
 import importlib.util
+import textwrap
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,6 +73,7 @@ class Project:
                 input_data dataframe
         """
         self._data = Dataset(input_data, target)
+        self._profile = deepcopy(self._data.profile(verbose=False))
         self._assessment: QMLAssessor | None = None
         self._assessed_columns: list[str] = []
 
@@ -113,6 +116,8 @@ class Project:
             ```
         """
         self._data.preprocess(reduced_dimension=reduced_dimension, method=method, encode=encode, **kwargs)
+        self._assessment = None
+        self._assessed_columns = []
 
     def profile_dataset(self) -> dict:
         """
@@ -122,7 +127,8 @@ class Project:
         Returns:
             dict: Summary of the dataset
         """
-        return self._data.profile()
+        self._data.profile()
+        return deepcopy(self._profile)
 
     def table_report(self, **kwargs: Any) -> "TableReport":
         """
@@ -205,6 +211,12 @@ class Project:
         circuit depth needed, how hard the task is for classical baselines, the class balance
         and the qubit budget. See `falcondale.assessment.QMLAssessor` for the details.
 
+        The profile taken when the project was created is passed along: constant columns are
+        dropped before counting features, moderate or severe imbalance lowers the quantum
+        model scores, the sample-to-feature ratio lowers the circuit model scores, and
+        missing or duplicated values at 5% or more mark the assessment as unreliable (which
+        also keeps `evaluate("auto")` from picking the routed ensemble).
+
         With `falcondale[tabular]` installed the raw table is diagnosed too: how many features each
         column becomes, missing values, redundant columns and columns unrelated to the target.
 
@@ -234,6 +246,7 @@ class Project:
             self._data.get_target(),
             table=self._data.raw_features(),
             encoder_options=self._data.encoder_options,
+            profile=self._profile,
         )
         self._assessed_columns = self._data.columns()
         return self._assessment
@@ -307,7 +320,8 @@ class Project:
                 self.assess()
             assert self._assessment is not None
             best = self._assessment.best_model
-            print(f"Assessment recommends {best.name}: {best.reasons[0]}")
+            recommendation = f"Assessment recommends {best.name}: {best.reasons[0]}"
+            print(textwrap.fill(recommendation, width=80, subsequent_indent="    "))
             model, kwargs = best.model, {**best.options, **kwargs}
         estimator, report, metrics = train_and_evaluate(model, self._data, test_size=test_size, **kwargs)
         return Model(self._data, model, estimator, report, metrics)
