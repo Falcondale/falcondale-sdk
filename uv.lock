@@ -3504,7 +3504,7 @@ wheels = [
 
 [[package]]
 name = "skrub"
-version = "0.11.0"
+version = "0.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cloudpickle" },
@@ -3520,9 +3520,9 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/22/f6/4bcaf620df6ce360e04ae177cd1586e15e5e30a19a2edff5edca343fc70a/skrub-0.11.0.tar.gz", hash = "sha256:97e986f56a82d9e071aff566c10099827fbaee4959451b61f9bdaf71c3ad6c6d", size = 4234421, upload-time = "2026-10-01T10:03:07.232Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/a3/9556e16fe1ba0470ca2f5fe140ed88248e0df2b58c3c24b4acab97aa0441/skrub-0.12.0.tar.gz", hash = "sha256:7d660159aa1a83d9aa45de947c6cfc28b21966d59fbca301dfc6d2c3120af37f", size = 6147337, upload-time = "2026-11-24T09:54:05.545Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/a4/cc5181b3f29e3a9db8fd5c4bde79358d7833ae9aeb53b61f9631ef8d5a54/skrub-0.11.0-py3-none-any.whl", hash = "sha256:9cf5bda8c5d35ec3b9669a451b1ae03a5789b5f8cd328f2df224b115fa9fe931", size = 802731, upload-time = "2026-10-01T10:03:02.596Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/66/f3cd723d89ddbd8e179ec233290f2e23ca654a2e80ec70cf624ef91c7f37/skrub-0.12.0-py3-none-any.whl", hash = "sha256:6b742b73ea83c78ebd518030c19f509f3785eef6a3b5dd13e106ffd9b3a7d908", size = 1487282, upload-time = "2026-11-24T09:54:03.517Z" },
 ]
 
 [[package]]
